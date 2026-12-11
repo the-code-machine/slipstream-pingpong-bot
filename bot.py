@@ -5,10 +5,50 @@ import MetaTrader5 as mt5
 import config as cfg
 
 IST = timezone(timedelta(hours=5, minutes=30))
+import os
+import glob
+
+def find_mt5_terminal():
+    # 1. Check currently running terminal64.exe process path first
+    try:
+        import subprocess
+        cmd = 'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'terminal64.exe\'\\" | Select-Object -ExpandProperty ExecutablePath"'
+        out = subprocess.check_output(cmd, shell=True, text=True, stderr=subprocess.DEVNULL).strip().splitlines()
+        for p in out:
+            p = p.strip()
+            if p and os.path.isfile(p):
+                return p
+    except Exception:
+        pass
+
+    # 2. Search common MT5 directories dynamically
+    search_roots = [
+        r"C:\TradingBot",
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+        r"C:\Users",
+    ]
+    for root in search_roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _, filenames in os.walk(root):
+            if "terminal64.exe" in filenames:
+                return os.path.join(dirpath, "terminal64.exe")
+
+    return None
 
 def connect_mt5():
-    if not mt5.initialize(login=cfg.MT5_LOGIN, password=cfg.MT5_PASSWORD, server=cfg.MT5_SERVER):
-        raise RuntimeError(f"MT5 Login Failed: {mt5.last_error()}")
+    term_path = find_mt5_terminal()
+    print(f"[MT5 PATH] Detected terminal64.exe: {term_path}")
+
+    ok = (
+        mt5.initialize(path=term_path, login=cfg.MT5_LOGIN, password=cfg.MT5_PASSWORD, server=cfg.MT5_SERVER)
+        if term_path
+        else mt5.initialize(login=cfg.MT5_LOGIN, password=cfg.MT5_PASSWORD, server=cfg.MT5_SERVER)
+    )
+    if not ok:
+        raise RuntimeError(f"MT5 Login Failed: {mt5.last_error()} (path={term_path})")
+
     if not mt5.symbol_select(cfg.SYMBOL, True):
         raise RuntimeError(f"Symbol {cfg.SYMBOL} select failed!")
     acc = mt5.account_info()
