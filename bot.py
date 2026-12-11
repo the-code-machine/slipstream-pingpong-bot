@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import time
@@ -5,8 +6,11 @@ from datetime import datetime, timezone, timedelta
 import numpy as np
 import MetaTrader5 as mt5
 import config as cfg
-import json
+
 IST = timezone(timedelta(hours=5, minutes=30))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CTRL_FILE = os.path.join(BASE_DIR, "bot_control.json")
+STATUS_FILE = os.path.join(BASE_DIR, "bot_status.json")
 
 
 def find_mt5_terminal():
@@ -34,11 +38,11 @@ def find_mt5_terminal():
 
 
 def scale_lot(cent_lot):
-    raw = cent_lot * cfg.CENT_SCALE_FACTOR if cfg.USE_CENT_EQUIV_SCALE else cent_lot
+    raw = cent_lot * cfg.CENT_SCALE_FACTOR if getattr(cfg, "USE_CENT_EQUIV_SCALE", False) else cent_lot
 
     info = mt5.symbol_info(cfg.SYMBOL)
     step = info.volume_step if (info and info.volume_step > 0) else 0.01
-    vmin = max(cfg.MIN_BROKER_LOT, info.volume_min if (info and info.volume_min > 0) else 0.01)
+    vmin = max(getattr(cfg, "MIN_BROKER_LOT", 0.01), info.volume_min if (info and info.volume_min > 0) else 0.01)
     vmax = info.volume_max if (info and info.volume_max > 0) else 100.0
 
     if raw < vmin:
@@ -50,7 +54,7 @@ def scale_lot(cent_lot):
 def get_tp_distance_usd(cnt):
     if cnt >= cfg.BE_BAILOUT_LVL:
         return 0.0
-    if not cfg.USE_CENT_EQUIV_SCALE:
+    if not getattr(cfg, "USE_CENT_EQUIV_SCALE", False):
         return cfg.BASE_TP_L1_L7_USD
     return round(cfg.BASE_TP_L1_L7_USD * cfg.CENT_SCALE_FACTOR, 4)
 
@@ -70,7 +74,7 @@ def connect_mt5():
     acc = mt5.account_info()
     print(
         f"[CONNECTED] Login={acc.login} | Server={acc.server} | "
-        f"Bal={acc.balance:.2f} {acc.currency} | Scale={'ON ('+str(cfg.CENT_SCALE_FACTOR)+')' if cfg.USE_CENT_EQUIV_SCALE else 'OFF'}",
+        f"Bal={acc.balance:.2f} {acc.currency} | Scale={'ON ('+str(cfg.CENT_SCALE_FACTOR)+')' if getattr(cfg, 'USE_CENT_EQUIV_SCALE', False) else 'OFF'}",
         flush=True,
     )
 
@@ -86,6 +90,8 @@ def close_all():
     positions = get_positions()
     closed = 0
     tick = mt5.symbol_info_tick(cfg.SYMBOL)
+    if not tick:
+        return 0
     for p in positions:
         order_type = mt5.ORDER_TYPE_SELL if p.type == mt5.POSITION_TYPE_BUY else mt5.ORDER_TYPE_BUY
         price = tick.bid if p.type == mt5.POSITION_TYPE_BUY else tick.ask
@@ -110,6 +116,8 @@ def close_all():
 
 def open_order(direction, lot):
     tick = mt5.symbol_info_tick(cfg.SYMBOL)
+    if not tick:
+        return False
     order_type = mt5.ORDER_TYPE_BUY if direction == 1 else mt5.ORDER_TYPE_SELL
     price = tick.ask if direction == 1 else tick.bid
     req = {
@@ -154,6 +162,42 @@ def is_volatility_spike():
     return (atr / closes[-1] * 100.0) > cfg.MAX_ATR_PRICE_PCT
 
 
+def sync_remote_control(acc, positions):
+    paused = bool(getattr(cfg, "BOT_PAUSED", False))
+    force_close = bool(getattr(cfg, "FORCE_CLOSE_ALL", False))
+
+    if os.path.exists(CTRL_FILE):
+        try:
+            with open(CTRL_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            paused = bool(data.get("paused", paused))
+            force_close = bool(data.get("force_close_all", force_close))
+        except Exception:
+            pass
+
+    floating = round(sum(p.profit for p in positions), 2) if positions else 0.0
+    status = {
+        "login": acc.login,
+        "symbol": cfg.SYMBOL,
+        "balance": round(acc.balance, 2),
+        "equity": round(acc.equity, 2),
+        "floating": floating,
+        "pos_count": len(positions),
+        "paused": paused,
+        "force_close_all": force_close,
+        "updated_at": int(time.time()),
+    }
+    try:
+        tmp = STATUS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(status, f)
+        os.replace(tmp, STATUS_FILE)
+    except Exception:
+        pass
+
+    return paused, force_close
+
+
 def main():
     connect_mt5()
     next_dir = 1
@@ -177,13 +221,15 @@ def main():
                 peak_eq = acc.equity
             dd_pct = ((peak_eq - acc.equity) / peak_eq * 100.0) if peak_eq > 0 else 0.0
 
-            if cfg.FORCE_CLOSE_ALL:
-                close_all()
-                print("[MANUAL] FORCE_CLOSE_ALL active.", flush=True)
-                time.sleep(5)
+            positions = get_positions()
+            paused_now, force_close_now = sync_remote_control(acc, positions)
+
+            if force_close_now:
+                closed = close_all()
+                print(f"[MANUAL] FORCE_CLOSE_ALL active. Closed={closed}", flush=True)
+                time.sleep(3)
                 continue
 
-            positions = get_positions()
             cnt = len(positions)
 
             if cnt > 0:
@@ -224,7 +270,7 @@ def main():
                 time.sleep(0.25)
                 continue
 
-            if cfg.BOT_PAUSED or now_ts < cooldown_until or spread > cfg.MAX_SPREAD_USD:
+            if paused_now or now_ts < cooldown_until or spread > cfg.MAX_SPREAD_USD:
                 time.sleep(1)
                 continue
             if cfg.BLOCK_ROLLOVER_UTC and now_utc.hour == 0:
@@ -246,42 +292,6 @@ def main():
             print("[ERROR]", e, flush=True)
             time.sleep(2)
 
-import json
 
-CTRL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_control.json")
-STATUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_status.json")
-
-
-def sync_remote_control(acc, positions):
-    paused = cfg.BOT_PAUSED
-    force_close = cfg.FORCE_CLOSE_ALL
-    if os.path.exists(CTRL_FILE):
-        try:
-            with open(CTRL_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            paused = bool(data.get("paused", paused))
-            force_close = bool(data.get("force_close_all", force_close))
-        except Exception:
-            pass
-
-    floating = round(sum(p.profit for p in positions), 2) if positions else 0.0
-    status = {
-        "login": acc.login,
-        "symbol": cfg.SYMBOL,
-        "balance": round(acc.balance, 2),
-        "equity": round(acc.equity, 2),
-        "floating": floating,
-        "pos_count": len(positions),
-        "updated_at": int(time.time()),
-    }
-    try:
-        tmp = STATUS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(status, f)
-        os.replace(tmp, STATUS_FILE)
-    except Exception:
-        pass
-
-    return paused, force_close
 if __name__ == "__main__":
     main()

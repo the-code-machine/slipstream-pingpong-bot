@@ -4,7 +4,7 @@ import time
 import requests
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9109216948:AAFycCExtyCUGY37c9B42sfpZGsP8UocnxA")
-ALLOWED_CHAT_ID = 1843663386 # Apna numeric chat_id yahan daalo
+ALLOWED_CHAT_ID = 1843663386
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CTRL_FILE = os.path.join(BASE_DIR, "bot_control.json")
@@ -59,8 +59,8 @@ def get_status_text():
 
 
 def main():
-    if not BOT_TOKEN or "PASTE_YOUR_BOT_TOKEN_HERE" in BOT_TOKEN:
-        raise RuntimeError("Set TELEGRAM_BOT_TOKEN or BOT_TOKEN before running tg_bot.py")
+    if not BOT_TOKEN:
+        raise RuntimeError("Set TELEGRAM_BOT_TOKEN before running tg_bot.py")
 
     offset = None
     print("[TG BOT] Started polling...", flush=True)
