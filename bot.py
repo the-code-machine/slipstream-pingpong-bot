@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 import numpy as np
 import MetaTrader5 as mt5
 import config as cfg
-
+import json
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -246,6 +246,42 @@ def main():
             print("[ERROR]", e, flush=True)
             time.sleep(2)
 
+import json
 
+CTRL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_control.json")
+STATUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot_status.json")
+
+
+def sync_remote_control(acc, positions):
+    paused = cfg.BOT_PAUSED
+    force_close = cfg.FORCE_CLOSE_ALL
+    if os.path.exists(CTRL_FILE):
+        try:
+            with open(CTRL_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            paused = bool(data.get("paused", paused))
+            force_close = bool(data.get("force_close_all", force_close))
+        except Exception:
+            pass
+
+    floating = round(sum(p.profit for p in positions), 2) if positions else 0.0
+    status = {
+        "login": acc.login,
+        "symbol": cfg.SYMBOL,
+        "balance": round(acc.balance, 2),
+        "equity": round(acc.equity, 2),
+        "floating": floating,
+        "pos_count": len(positions),
+        "updated_at": int(time.time()),
+    }
+    try:
+        tmp = STATUS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(status, f)
+        os.replace(tmp, STATUS_FILE)
+    except Exception:
+        pass
+
+    return paused, force_close
 if __name__ == "__main__":
     main()
