@@ -34,17 +34,13 @@ def find_mt5_terminal():
 
 
 def scale_lot(cent_lot):
-    if not cfg.USE_CENT_EQUIV_SCALE:
-        raw = cent_lot
-    else:
-        raw = cent_lot * cfg.CENT_SCALE_FACTOR
+    raw = cent_lot * cfg.CENT_SCALE_FACTOR if cfg.USE_CENT_EQUIV_SCALE else cent_lot
 
     info = mt5.symbol_info(cfg.SYMBOL)
     step = info.volume_step if (info and info.volume_step > 0) else 0.01
     vmin = max(cfg.MIN_BROKER_LOT, info.volume_min if (info and info.volume_min > 0) else 0.01)
     vmax = info.volume_max if (info and info.volume_max > 0) else 100.0
 
-    # Round to nearest valid broker step; if below vmin, return vmin
     if raw < vmin:
         return round(vmin, 2)
     steps = max(1, round(raw / step))
@@ -56,7 +52,6 @@ def get_tp_distance_usd(cnt):
         return 0.0
     if not cfg.USE_CENT_EQUIV_SCALE:
         return cfg.BASE_TP_L1_L7_USD
-    # Scale TP target proportionally so 1 cent-unit profit matches $1.80 on 100k cents
     return round(cfg.BASE_TP_L1_L7_USD * cfg.CENT_SCALE_FACTOR, 4)
 
 
